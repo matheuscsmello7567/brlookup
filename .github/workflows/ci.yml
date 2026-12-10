@@ -1,7 +1,7 @@
-# One workflow for both stacks: each job runs only if its manifest exists.
-#   pyproject.toml -> Python job (uv + mypy if configured + pytest, version matrix)
-#   always         -> hygiene job (pre-commit: whitespace, yaml/json, keys, ruff)
-#   package.json   -> Node job (npm ci + lint + test + build)
+# hygiene -> pre-commit (whitespace, yaml/json, keys, ruff lint + format)
+# python  -> uv sync --locked, mypy --strict, pytest (100% coverage), Python 3.12-3.14
+# docker  -> build the image, start it and wait for the HEALTHCHECK to report healthy
+# Actions are pinned to full commit SHAs; Dependabot keeps them current.
 name: CI
 
 on:
@@ -13,60 +13,58 @@ permissions:
   contents: read
 
 jobs:
-  detect:
-    runs-on: ubuntu-latest
-    outputs:
-      python: ${{ steps.stack.outputs.python }}
-      node: ${{ steps.stack.outputs.node }}
-    steps:
-      - uses: actions/checkout@v7
-      - id: stack
-        run: |
-          echo "python=$([ -f pyproject.toml ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
-          echo "node=$([ -f package.json ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
-
   hygiene:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - name: pre-commit (whitespace, yaml/json, large files, private keys)
-        run: pipx run pre-commit run --all-files --show-diff-on-failure
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: pre-commit (whitespace, yaml/json, large files, private keys, ruff)
+        run: pipx run --spec pre-commit==4.7.0 pre-commit run --all-files --show-diff-on-failure
 
   python:
-    needs: detect
-    if: needs.detect.outputs.python == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        # List every version that `requires-python` in pyproject.toml promises.
+        # Every version `requires-python` promises.
         python-version: ["3.12", "3.13", "3.14"]
     env:
       UV_PYTHON: ${{ matrix.python-version }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       # --locked fails when uv.lock is stale instead of silently re-resolving.
-      - run: uv sync --locked
-      # Lint and format run in the hygiene job, pinned by .pre-commit-config.yaml,
-      # so CI and the local hook can never disagree on the ruff version.
-      - name: Type check (only if pyproject.toml has [tool.mypy])
-        run: |
-          if grep -q '^\[tool\.mypy\]' pyproject.toml; then uv run mypy; else echo "no [tool.mypy], skipped"; fi
-      - name: Test
+      - run: uv sync --locked --all-extras
+      - name: Type check
+        run: uv run mypy
+      - name: Test (no network, BrasilAPI and Redis are faked)
         run: uv run pytest
 
-  node:
-    needs: detect
-    if: needs.detect.outputs.node == 'true'
+  docker:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          node-version: lts/*
-          cache: npm
-      - run: npm ci
-      - run: npm run lint --if-present
-      - run: npm test
-      - run: npm run build --if-present
+          persist-credentials: false
+      - name: Build
+        run: docker build -t brlookup:ci .
+      - name: Start and wait for the healthcheck
+        run: |
+          docker run -d --name brlookup --read-only -p 127.0.0.1:8000:8000 brlookup:ci
+          for _ in $(seq 1 60); do
+            status=$(docker inspect -f '{{.State.Health.Status}}' brlookup)
+            [ "$status" = healthy ] && break
+            sleep 2
+          done
+          docker inspect -f '{{.State.Health.Status}}' brlookup | grep -qx healthy
+          test "$(docker inspect -f '{{.Config.User}}' brlookup)" = 10001
+          curl -fsS http://127.0.0.1:8000/health
+          curl -fsS http://127.0.0.1:8000/openapi.json > /dev/null
+          code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/v1/cep/123)
+          test "$code" = 422
+      - name: Logs on failure
+        if: failure()
+        run: docker logs brlookup
