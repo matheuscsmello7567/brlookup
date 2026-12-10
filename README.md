@@ -44,7 +44,7 @@ Every error has the same body, `{"code": "...", "message": "..."}`, so a client 
 - **Python 3.12+ and FastAPI**: typed request handling and OpenAPI generated from the code.
 - **httpx** (async) for BrasilAPI, with timeouts, no redirects and a response size limit.
 - **[br-docs-validator](https://github.com/matheuscsmello7567/br-docs-validator)** for the CNPJ rules. It is project 1 of this portfolio, pinned to a commit.
-- **Cache:** in memory with TTL by default, or **Redis**, which is optional (`pip install brlookup[redis]`).
+- **Cache:** in memory with TTL by default, or **Redis**, which is optional (the `redis` extra: `uv sync --extra redis`).
 - **Tests:** pytest (100% coverage, no network). **Lint:** ruff. **Types:** mypy `--strict`. **CI:** GitHub Actions, including a Docker build that must reach `healthy`.
 
 ## Run
