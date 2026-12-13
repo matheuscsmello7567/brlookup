@@ -20,6 +20,7 @@ from brlookup.errors import (
     UpstreamUnavailableError,
 )
 from brlookup.identifiers import Cep, Cnpj
+from brlookup.models import Company
 from tests.conftest import ALPHANUMERIC_CNPJ, CEP, NUMERIC_CNPJ, address_payload, company_payload
 
 pytestmark = pytest.mark.anyio
@@ -258,3 +259,65 @@ async def test_mei_owner_cpf_is_stripped_from_the_legal_name() -> None:
     )
 
     assert company.legal_name == "FULANO DE TAL"
+
+
+async def _company_from(payload: dict[str, object]) -> Company:
+    return await client_with(lambda _: httpx.Response(200, json=payload)).company(
+        Cnpj(NUMERIC_CNPJ)
+    )
+
+
+CPF_SHAPES = [
+    "JOAO DA SILVA 52998224725",
+    "JOAO DA SILVA-52998224725",
+    "JOAO DA SILVA 52998224725 ME",
+    "JOAO DA SILVA (52998224725)",
+    "JOAO DA SILVA 529 982 247 25",
+    "JOAO DA SILVA 529.982.247/25",
+    "JOAO DA SILVA CPF 52998224725.",
+    "52998224725 JOAO DA SILVA",
+    "JOAO DA SILVA 529.982.247-25",
+]
+
+
+@pytest.mark.parametrize("name", CPF_SHAPES)
+async def test_cpf_is_removed_anywhere_in_names(name: str) -> None:
+    payload = company_payload() | {"razao_social": name, "nome_fantasia": name}
+    company = await _company_from(payload)
+    digits = "".join(c for c in company.model_dump_json() if c.isdigit())
+    assert "52998224725" not in digits
+    # Only the CPF and the punctuation around it go; other words stay.
+    assert company.legal_name in {"JOAO DA SILVA", "JOAO DA SILVA ME"}
+    assert company.trade_name is None
+
+
+async def test_name_made_only_of_a_cpf_falls_back_to_the_cnpj() -> None:
+    company = await _company_from(company_payload() | {"razao_social": "529.982.247-25"})
+    assert company.legal_name == NUMERIC_CNPJ
+
+
+async def test_names_without_a_cpf_are_kept_as_they_are() -> None:
+    payload = company_payload() | {"razao_social": "LOJA 123 LTDA", "nome_fantasia": "LOJA 123"}
+    company = await _company_from(payload)
+    assert (company.legal_name, company.trade_name) == ("LOJA 123 LTDA", "LOJA 123")
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [{"codigo_natureza_juridica": n} for n in (2135, 4014, 4081, 4090, 4120)]
+    + [{"opcao_pelo_mei": True}],
+)
+async def test_natural_person_hides_street_number_and_complement(
+    extra: dict[str, object],
+) -> None:
+    payload = company_payload() | {"complemento": "APTO 12"} | extra
+    company = await _company_from(payload)
+    address = company.address
+    assert (address.street, address.number, address.complement) == (None, None, None)
+    assert (address.city, address.state, address.cep) == ("SAO PAULO", "SP", "01001000")
+
+
+async def test_company_keeps_its_street() -> None:
+    payload = company_payload() | {"codigo_natureza_juridica": 2062, "opcao_pelo_mei": False}
+    company = await _company_from(payload)
+    assert (company.address.street, company.address.number) == ("RUA DAS FLORES", "100")
