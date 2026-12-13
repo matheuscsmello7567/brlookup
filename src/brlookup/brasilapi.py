@@ -32,9 +32,29 @@ from .models import Activity, Address, Company, CompanyAddress
 #: A company answer is ~10 KB; anything this large is not a real answer.
 MAX_BODY_BYTES = 512 * 1024
 DEFAULT_RETRY_AFTER = 60
-#: A MEI's legal name is the owner's name followed by the owner's CPF.
-_TRAILING_CPF = re.compile(r"\s+[0-9]{11}$")
 MAX_RETRY_AFTER = 3600
+#: Naturezas jurídicas whose "company" is a natural person, so the registered
+#: address is often a home: 213-5 empresário individual, 401-4 empresa individual
+#: imobiliária, 408-1 contribuinte individual, 409-0 candidato a cargo eletivo,
+#: 412-0 produtor rural pessoa física.
+NATURAL_PERSON_NATURES = frozenset({2135, 4014, 4081, 4090, 4120})
+#: A CPF-shaped run of 11 digits, plain or punctuated, anywhere in a name. A MEI's
+#: legal name usually ends with the owner's CPF, but not always in the same shape.
+_CPF = re.compile(r"(?<![0-9])[0-9]{3}[. ]?[0-9]{3}[. ]?[0-9]{3}[-./ ]?[0-9]{2}(?![0-9])")
+_SPACES = re.compile(r"\s+")
+#: What a removed CPF leaves behind at either end: "CPF", dashes, brackets, dots.
+_DANGLING = re.compile(r"\s*(?:\bCPF\b)?\s*[-(.:/]*\s*\)?\s*$|^\s*[-(.:/)]*\s*")
+
+
+def _has_cpf(text: str | None) -> bool:
+    return text is not None and _CPF.search(text) is not None
+
+
+def _without_cpf(text: str) -> str:
+    """Drop every CPF-shaped number and the punctuation it leaves behind."""
+    if not _has_cpf(text):
+        return text
+    return _DANGLING.sub("", _SPACES.sub(" ", _CPF.sub(" ", text))).strip()
 
 
 def _blank_to_none(value: object) -> object:
@@ -69,8 +89,15 @@ class _UpstreamCompany(_Upstream):
     uf: Text = None
     cep: Text = None
     identificador_matriz_filial: int | None = None
+    codigo_natureza_juridica: int | None = None
+    opcao_pelo_mei: bool | None = None
 
     def to_company(self) -> Company:
+        # A natural person's business address is usually their home (LGPD):
+        # keep the city, drop the street, number and complement.
+        individual = (
+            self.codigo_natureza_juridica in NATURAL_PERSON_NATURES or self.opcao_pelo_mei is True
+        )
         street = " ".join(p for p in (self.descricao_tipo_de_logradouro, self.logradouro) if p)
         activity = None
         if self.cnae_fiscal is not None:
@@ -80,8 +107,8 @@ class _UpstreamCompany(_Upstream):
             headquarters = self.identificador_matriz_filial == 1
         return Company(
             cnpj=self.cnpj,
-            legal_name=_TRAILING_CPF.sub("", self.razao_social) or self.razao_social,
-            trade_name=self.nome_fantasia,
+            legal_name=_without_cpf(self.razao_social) or self.cnpj,
+            trade_name=None if _has_cpf(self.nome_fantasia) else self.nome_fantasia,
             status=self.descricao_situacao_cadastral,
             opened_on=self.data_inicio_atividade,
             legal_nature=self.natureza_juridica,
@@ -89,9 +116,9 @@ class _UpstreamCompany(_Upstream):
             main_activity=activity,
             headquarters=headquarters,
             address=CompanyAddress(
-                street=street or None,
-                number=self.numero,
-                complement=self.complemento,
+                street=None if individual else street or None,
+                number=None if individual else self.numero,
+                complement=None if individual else self.complemento,
                 district=self.bairro,
                 city=self.municipio,
                 state=self.uf,
