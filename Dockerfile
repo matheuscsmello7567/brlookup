@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # Build stage: resolve the locked dependencies into a virtualenv.
-FROM python:3.13-slim AS builder
+FROM python:3.15-slim AS builder
 # git: br-docs-validator is pinned to a commit of its GitHub repository.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git \
@@ -14,7 +14,7 @@ COPY src ./src
 RUN uv sync --locked --no-dev --extra redis --no-editable
 
 # Runtime stage: no compiler, no git, no uv, no root.
-FROM python:3.13-slim
+FROM python:3.15-slim
 RUN useradd --system --uid 10001 --no-create-home brlookup
 COPY --from=builder /app/.venv /app/.venv
 ENV PATH="/app/.venv/bin:$PATH" \
