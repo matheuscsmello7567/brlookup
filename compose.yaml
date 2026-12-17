@@ -14,7 +14,7 @@ services:
       - no-new-privileges:true
     mem_limit: 256m
   redis:
-    image: redis:7-alpine
+    image: redis:8-alpine
     read_only: true
     cap_drop: [ALL]
     security_opt:
